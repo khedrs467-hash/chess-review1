@@ -68,7 +68,7 @@ async function enter(){
    const av=row.querySelector('.ava');row.querySelector('b').textContent=`${op.username} (${op.rating})`;row.querySelector('.o').textContent=opening+' · '+new Date(x.end_time*1000).toLocaleDateString('en',{month:'short',day:'numeric'});
    face(av,'',op.username);const info={x,white,me,op,opening,opAva:'',row};
    api(P+encodeURIComponent(op.username.toLowerCase())).then(p=>{info.opAva=p.avatar||'';face(av,info.opAva,op.username)}).catch(()=>{});
-   const c=x.accuracies;showAcc(row,load('a2'+x.url,null)||(c?(white?[c.white,c.black]:[c.black,c.white]):null));
+   const c=x.accuracies;showAcc(row,c?(white?[c.white,c.black]:[c.black,c.white]):load('a2'+x.url,null));
    row.querySelector('.c').onclick=async e=>{e.stopPropagation();const b=e.target;try{await navigator.clipboard.writeText(x.url);b.textContent='✓'}catch(_){b.textContent='✖'}setTimeout(()=>b.textContent='⧉',1500)};
    row.onclick=()=>openGame(info);$('list').append(row);
   }
@@ -94,8 +94,8 @@ $('enter').onclick=async()=>{const u=$('user').value.trim();if(!u)return;const b
 function ask(fen){
  const g=new Chess(fen),side=g.turn()==='w'?1:-1;
  if(g.in_checkmate())return Promise.resolve({cp:-10000*side});if(g.game_over())return Promise.resolve({cp:0});
- return new Promise((ok,no)=>{if(!engine){engine=new Worker('sf.js');engine.postMessage('uci')}let cp=0,mate;const t=setTimeout(()=>no(new Error('انتهت المهلة، ربما لم يكتمل تنزيل المحرك')),120000);engine.onerror=e=>{clearTimeout(t);no(new Error(e.message||'تعذّر تحميل ملفات المحرك'))};
-  engine.onmessage=e=>{const l=String(e.data),m=l.match(/score (cp|mate) (-?\d+)/);if(m){mate=m[1]==='mate'?+m[2]*side:undefined;cp=(m[1]==='cp'?+m[2]:+m[2]>0?10000:-10000)*side}if(l.startsWith('bestmove')){clearTimeout(t);ok({cp,mate,best:l.split(' ')[1]})}};
+ return new Promise((ok,no)=>{if(!engine){engine=new Worker('sf.js');engine.postMessage('uci');engine.postMessage('setoption name MultiPV value 2')}let cp=0,mate,cp2=null;const t=setTimeout(()=>no(new Error('انتهت المهلة، ربما لم يكتمل تنزيل المحرك')),120000);engine.onerror=e=>{clearTimeout(t);no(new Error(e.message||'تعذّر تحميل ملفات المحرك'))};
+  engine.onmessage=e=>{const l=String(e.data),m=l.match(/score (cp|mate) (-?\d+)/),two=/ multipv 2 /.test(l);if(m&&two)cp2=(m[1]==='cp'?+m[2]:+m[2]>0?10000:-10000)*side;if(m&&!two){mate=m[1]==='mate'?+m[2]*side:undefined;cp=(m[1]==='cp'?+m[2]:+m[2]>0?10000:-10000)*side}if(l.startsWith('bestmove')){clearTimeout(t);ok({cp,mate,cp2,best:l.split(' ')[1]})}};
   engine.postMessage('position fen '+fen);engine.postMessage('go movetime '+$('depth').value)});
 }
 const win=cp=>100/(1+Math.exp(-0.00368*cp)),uci=(fen,u)=>u?new Chess(fen).move({from:u.slice(0,2),to:u.slice(2,4),promotion:u[4]||'q'}):null;
@@ -103,7 +103,7 @@ let queue=Promise.resolve();
 function openGame(info){
  const g=new Chess();if(!g.load_pgn(info.x.pgn,{sloppy:true})||/\[SetUp "1"\]/.test(info.x.pgn)){alert('هذه المباراة غير مدعومة');return}
  const moves=g.history({verbose:true}),r=new Chess(),fens=[r.fen()];moves.forEach(m=>{r.move(m.san);fens.push(r.fen())});
- page('game');$('login').hidden=true;$('nav').hidden=true;
+ at=0;page('game');$('login').hidden=true;$('nav').hidden=true;
  const side=(p,a)=>`<div class="ava" style="${a?`background-image:url(&quot;${encodeURI(a)}&quot;)`:''}">${a?'':p.username.slice(0,2)}</div>`;
  $('vs').innerHTML=`<button id="back" aria-label="رجوع">‹</button>${side(info.op,info.opAva)}<span></span><b style="color:var(--gold)">VS</b><span></span>${side(info.me,myAva)}`;
  const s=$('vs').querySelectorAll('span');s[0].textContent=info.op.username;s[1].textContent=info.me.username;$('back').onclick=()=>page(user?'games':'login');
@@ -122,12 +122,13 @@ function judge(i){
  const {moves,fens,ev,j}=G,m=moves[i],a=ev[i],b=ev[i+1],s=m.color==='w'?1:-1;
  const bm=uci(fens[i],a.best),isBest=m.from+m.to+(m.promotion||'')===a.best,drop=isBest?0:Math.max(0,win(a.cp*s)-win(b.cp*s));
  const reply=uci(fens[i+1],b.best),after=new Chess(fens[i+1]),prev=j[i-1]?.drop||0,piece=AR[m.piece],center=['d4','d5','e4','e5'].includes(m.to);
- const sac=reply&&reply.to===m.to&&V[m.piece]-V[m.captured||'p']>=2;
+ const sac=V[m.piece]>=3&&new Chess(fens[i+1]).moves({verbose:true}).some(c=>{if(c.to!==m.to||!c.captured)return false;const h=new Chess(fens[i+1]);h.move(c);const back=h.moves({verbose:true}).some(z=>z.to===m.to);return V[m.piece]-(back?V[c.piece]:0)-V[m.captured||'k']>=2});
+ const second=a.cp2==null?null:win(a.cp2*s),only=second!=null&&win(a.cp*s)-second>=10,recap=i>0&&moves[i-1].captured&&moves[i-1].to===m.to;
  let k;
- if(sac&&drop<2&&win(b.cp*s)>=45&&win(a.cp*s)<95)k='bril';
+ if(sac&&drop<2&&win(b.cp*s)>=45&&(second==null||second<97||(b.mate*s>0&&!(a.cp2*s>=9000))||(b.mate*s>0&&V[m.piece]>=5)))k='bril';
  else if(a.mate*s>0&&!(b.mate*s>0)&&!isBest&&!after.in_checkmate()||(prev>=10&&drop>=10))k='miss';
  else if(isBook(moves,i))k='book';
- else if(isBest&&prev>=10&&!m.captured)k='great';
+ else if(isBest&&only&&!recap&&!after.in_checkmate())k='great';
  else k=isBest?'best':drop<2?'exc':drop<5?'good':drop<10?'inac':drop<20?'mist':'blun';
  const why=[];
  if(after.in_checkmate())why.push('كش مات! أنهيتَ المباراة بإتقان.');
@@ -159,7 +160,7 @@ function judge(i){
 const accOf=(c,f=()=>true)=>{const x=G.j.filter((j,i)=>G.moves[i].color===c&&f(i));return x.length?x.reduce((s,j)=>s+Math.max(0,Math.min(100,103.17*Math.exp(-.04354*j.drop)-3.17)),0)/x.length:null};
 const fx=a=>a==null?'—':a.toFixed(1);
 function report(){
- const {info,moves,ev,j}=G,mc=info.white?'w':'b',oc=info.white?'b':'w',mine=accOf(mc),his=accOf(oc);
+ const {info,moves,ev,j}=G,mc=info.white?'w':'b',oc=info.white?'b':'w',c=info.x.accuracies,mine=c?(info.white?c.white:c.black):accOf(mc),his=c?(info.white?c.black:c.white):accOf(oc);
  if(!info.pgn&&mine!=null&&his!=null){save('a2'+info.x.url,[mine,his]);showAcc(info.row,[mine,his])}
  const n=(c,k)=>j.filter((x,i)=>moves[i].color===c&&x.k===k).length,rate=(p,a)=>Math.max(100,Math.round((p.rating+(a-75)*10)/10)*10);
  const worst=j.map((x,i)=>({x,i})).filter(o=>moves[o.i].color===mc).sort((a,b)=>b.x.drop-a.x.drop)[0];
@@ -168,7 +169,7 @@ function report(){
  const phase=(name,a,b)=>{const f=i=>i>=a&&i<b,g=c=>{const v=accOf(c,f);return v==null?'—':icon(v>=90?'best':v>=80?'good':v>=65?'inac':'mist')+' '+Math.round(v)};return `<tr><td>${g(oc)}</td><td>${name}</td><td>${g(mc)}</td></tr>`};
  $('report').innerHTML=`<div class="coach"><img src="${FOX}" alt=""><div class="bub">بدأت المباراة بـ <bdi id="op"></bdi>. ${worst&&worst.x.drop>=10?`نقطة التحول كانت في نقلتك رقم ${Math.floor(worst.i/2)+1} (<bdi>${moves[worst.i].san}</bdi>).`:'لعبتَ دون أخطاء كبيرة، أحسنت.'}</div></div>
  <svg viewBox="0 0 100 40" preserveAspectRatio="none" width="100%" height="90" style="direction:ltr;background:#000;border-radius:12px"><polygon fill="#eee" points="0,40 ${pts.join(' ')} 100,40"/>${j.map((x,i)=>x.drop>=10?`<circle cx="${pts[i+1][0]}" cy="${pts[i+1][1]}" r="1.6" fill="${T[x.k][4]}"/>`:'').join('')}</svg>
- <table dir="ltr" class="card"><tr class="mute"><td>الخصم</td><td></td><td>أنت</td></tr><tr class="big"><td>${fx(his)}</td><td class="mute">Accuracy الدقة</td><td>${fx(mine)}</td></tr><tr><td>${his==null||!info.op.rating?'—':rate(info.op,his)}</td><td class="mute">تقدير تقريبي جداً للمستوى</td><td>${mine==null||!info.me.rating?'—':rate(info.me,mine)}</td></tr>
+ <table dir="ltr" class="card"><tr class="mute"><td>الخصم</td><td></td><td>أنت</td></tr><tr class="big"><td>${fx(his)}</td><td class="mute">Accuracy الدقة<br>${info.x.accuracies?'من Chess.com':'تقدير تقريبي'}</td><td>${fx(mine)}</td></tr><tr><td>${his==null||!info.op.rating?'—':rate(info.op,his)}</td><td class="mute">تقدير تقريبي جداً للمستوى</td><td>${mine==null||!info.me.rating?'—':rate(info.me,mine)}</td></tr>
  ${TYPES.map(t=>`<tr><td>${n(oc,t[0])}</td><td style="text-align:left">${icon(t[0])} ${t[2]} <span class="mute">${t[3]}</span></td><td>${n(mc,t[0])}</td></tr>`).join('')}</table>
  <table dir="ltr" class="card">${phase('Opening الافتتاح',0,20)}${phase('Middlegame الوسط',20,60)}${phase('Endgame النهاية',60,999)}</table>
  <div class="card"><b>أخطاؤك</b><div id="errs">${bad.length?'':'لا توجد أخطاء كبيرة.'}</div></div><div class="row"><button class="gold" id="start">🔍 ابدأ المراجعة</button><button id="practice">🎯 تدرّب (${bad.length})</button></div>`;
@@ -204,7 +205,8 @@ $('first').onclick=()=>go(0);$('prev').onclick=()=>go(at-1);$('next').onclick=()
 $('play').onclick=()=>{if(timer)return stop();$('play').textContent='⏸ إيقاف';timer=setInterval(()=>at<G.moves.length?go(at+1):stop(),2500)};
 $('bestb').onclick=()=>{showBest=!showBest;draw()};$('why').onclick=()=>{more=!more;draw()};
 function pasted(){
- const pgn=$('pgn').value.trim(),g=new Chess();if(!pgn||!g.load_pgn(pgn,{sloppy:true})||!g.history().length){alert('تعذّرت قراءة الـ PGN');return}
+ const lines=$('pgn').value.replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g,'').split(/\r?\n/).map(l=>l.trim()).filter(Boolean),isH=l=>/^\[\w+\s+"[^"]*"\]$/.test(l),H=lines.filter(isH),body=lines.filter(l=>!isH(l)).join(' ');
+ const pgn=(H.length?H.join('\n')+'\n\n':'')+body,g=new Chess();if(!pgn||!g.load_pgn(pgn,{sloppy:true})||!g.history().length){alert('تعذّرت قراءة الـ PGN');return}
  const h=g.header(),row=document.createElement('div');row.innerHTML='<div class="acc"></div>';
  const white=!user||String(h.Black).toLowerCase()!==user.toLowerCase(),W={username:h.White||'الأبيض',rating:+h.WhiteElo||0},K={username:h.Black||'الأسود',rating:+h.BlackElo||0};
  openGame({x:{pgn,url:'pgn:'+pgn},white,me:white?W:K,op:white?K:W,opening:h.Opening||'',opAva:'',row,pgn:true});
