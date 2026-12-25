@@ -58,11 +58,11 @@ $('get').onclick=async()=>{
  say('عم جيب المباريات…');$('list').textContent='';
  try{
   let games=[];const n=encodeURIComponent(u.toLowerCase());
-  const ok=async r=>{if(!r.ok)throw 0;return r};
+  const ok=async r=>{if(!r.ok)throw new Error('HTTP '+r.status);return r};
   if(s==='c'){
-   const a=(await(await ok(await fetch(`https://api.chess.com/pub/player/${n}/games/archives`))).json()).archives;
+   const a=(await(await ok(await fetch(`https://api.chess.com/pub/player/${n}/games/archives`,{cache:'no-store'}))).json()).archives;
    for(let i=a.length-1;i>=0&&games.length<15;i--){
-    const m=(await(await ok(await fetch(a[i]))).json()).games;
+    const m=(await(await ok(await fetch(a[i],{cache:'no-store'}))).json()).games;
     games.push(...m.reverse().filter(g=>g.rules==='chess'&&g.pgn));
    }
    games=games.slice(0,15).map(g=>g.pgn);
@@ -77,7 +77,7 @@ $('get').onclick=async()=>{
    b.onclick=()=>review(p);$('list').append(b);
   });
   say(games.length?'اختار مباراة.':'ما في مباريات لهالحساب.');
- }catch(e){say('ما قدرت جيب المباريات. تأكد من الاسم والإنترنت، أو الصق PGN.')}
+ }catch(e){say('ما قدرت جيب المباريات. السبب: '+e.name+' - '+e.message)}
 };
 $('paste').onclick=()=>review($('pgn').value);
 
