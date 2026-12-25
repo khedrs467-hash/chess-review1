@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>مراجعتي — Chess Review</title>
+<style>
+:root{--bg:#eef1f4;--card:#fff;--ink:#17222e;--mute:#5d6b7a;--acc:#1f5f8b;--l:#dfe6ec;--d:#6f8fa8;--hi:#f2c14e;--best:#7bc67e}
+@media(prefers-color-scheme:dark){:root{--bg:#121a23;--card:#1b2632;--ink:#e8eef3;--mute:#9aabbb;--acc:#4f9fd0;color-scheme:dark}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,sans-serif;padding:14px;max-width:480px;margin-inline:auto}
+h1{font-size:1.5rem;margin:0 0 10px}
+input,select,textarea,button{font:inherit;width:100%;padding:10px;margin:4px 0;border-radius:8px;border:1px solid var(--d);background:var(--card);color:var(--ink)}
+button{background:var(--acc);border-color:var(--acc);color:#fff;cursor:pointer}
+.g{background:var(--card);color:var(--ink);text-align:start}
+.row{display:flex;gap:6px}
+#board{direction:ltr;display:grid;grid-template-columns:repeat(8,1fr);margin:8px 0}
+#board div{aspect-ratio:1;display:flex;align-items:center;justify-content:center;font-size:min(9.5vw,42px);line-height:1;background:var(--l)}
+#board div.d{background:var(--d)}#board div.p{background:var(--hi)}#board div.b{background:var(--best)}
+.w{color:#fff;text-shadow:0 0 2px #000,0 0 2px #000}.k{color:#111}
+#info{background:var(--card);padding:10px;border-radius:8px;min-height:80px}
+.en{direction:ltr;unicode-bidi:isolate;font-weight:700}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<h1>مراجعتي ♞</h1>
+<section id="home">
+<select id="site"><option value="c">Chess.com</option><option value="l">Lichess</option></select>
+<input id="user" placeholder="Username (بدون كلمة سر)" dir="ltr">
+<button id="get">هات مبارياتي</button>
+<div id="list"></div>
+<details><summary>أو الصق PGN</summary><textarea id="pgn" rows="5" dir="ltr"></textarea><button id="paste">Game Review</button></details>
+</section>
+<label>قوة التحليل<select id="depth"><option value="12">سريع</option><option value="15" selected>قوي</option><option value="18">قوي جداً (بطيء)</option></select></label>
+<p id="msg" role="status"></p>
+<section id="view" hidden>
+<button class="g" id="back">رجوع للمباريات</button>
+<div id="sum"></div>
+<svg id="graph" viewBox="0 0 100 30" preserveAspectRatio="none" width="100%" height="70" style="direction:ltr;background:#333"></svg>
+<div id="board"></div>
+<div id="info"></div>
+<div class="row"><button id="prev">السابق</button><button id="next">التالي</button></div>
+<button id="key">الغلطة الجاية (Key Moment)</button>
+<button id="retry" class="g">Retry: جرّب تلاقي النقلة الأحسن</button>
+</section>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+let engine,moves=[],fens=[],evals=[],res=[],at=0,run=0,busy=false,retry=false,sel=null;
+const say=t=>$('msg').textContent=t;
+const get=(k,d)=>{try{return localStorage.getItem(k)||d}catch(e){return d}};
+$('user').value=get('u','');$('site').value=get('s','c');
+
+$('get').onclick=async()=>{
+ const u=$('user').value.trim(),s=$('site').value;
+ if(!u)return say('اكتب اسم المستخدم أولاً.');
+ try{localStorage.setItem('u',u);localStorage.setItem('s',s)}catch(e){}
+ say('عم جيب المباريات…');$('list').textContent='';
+ try{
+  let games=[];const n=encodeURIComponent(u.toLowerCase());
+  const ok=async r=>{if(!r.ok)throw 0;return r};
+  if(s==='c'){
+   const a=(await(await ok(await fetch(`https://api.chess.com/pub/player/${n}/games/archives`))).json()).archives;
+   for(let i=a.length-1;i>=0&&games.length<15;i--){
+    const m=(await(await ok(await fetch(a[i]))).json()).games;
+    games.push(...m.reverse().filter(g=>g.rules==='chess'&&g.pgn));
+   }
+   games=games.slice(0,15).map(g=>g.pgn);
+  }else{
+   const t=await(await ok(await fetch(`https://lichess.org/api/games/user/${n}?max=15&pgnInJson=true`,{headers:{Accept:'application/x-ndjson'}}))).text();
+   games=t.trim().split('\n').filter(Boolean).map(JSON.parse).filter(g=>!g.variant||g.variant==='standard').map(g=>g.pgn);
+  }
+  games.forEach(p=>{
+   const h=k=>(p.match(new RegExp('\\['+k+' "([^"]*)"'))||[])[1]||'?';
+   const b=document.createElement('button');b.className='g';b.dir='ltr';
+   b.textContent=`${h('White')} vs ${h('Black')}  ${h('Result')}  ${h('UTCDate')}`;
+   b.onclick=()=>review(p);$('list').append(b);
+  });
+  say(games.length?'اختار مباراة.':'ما في مباريات لهالحساب.');
+ }catch(e){say('ما قدرت جيب المباريات. تأكد من الاسم والإنترنت، أو الصق PGN.')}
+};
+$('paste').onclick=()=>review($('pgn').value);
+
+function start(){
+ if(engine)return;
+ engine=new Worker('sf.js');
+ engine.postMessage('uci');
+}
+function analyze(fen){
+ const g=new Chess(fen),side=g.turn()==='w'?1:-1;
+ if(g.in_checkmate())return Promise.resolve({cp:-10000*side});
+ if(g.game_over())return Promise.resolve({cp:0});
+ return new Promise((ok,no)=>{
+  let cp=0;const timer=setTimeout(()=>no(),180000);
+  engine.onerror=()=>{clearTimeout(timer);no()};
+  engine.onmessage=e=>{
+   const l=String(e.data),m=l.match(/score (cp|mate) (-?\d+)/);
+   if(m)cp=m[1]==='cp'?+m[2]:(+m[2]>0?10000:-10000);
+   if(l.startsWith('bestmove')){clearTimeout(timer);ok({cp:cp*side,best:l.split(' ')[1]})}
+  };
+  engine.postMessage('position fen '+fen);engine.postMessage('go depth '+$('depth').value);
+ });
+}
+const win=cp=>100/(1+Math.exp(-0.00368*cp));
+const uci=m=>m.from+m.to+(m.promotion||'');
+function san(i,u){const g=new Chess(fens[i]),m=g.move({from:u.slice(0,2),to:u.slice(2,4),promotion:u[4]||'q'});return m?m.san:u}
+
+async function review(pgn){
+ if(busy)return say('استنى تخلص المراجعة الحالية.');
+ const g=new Chess();
+ if(!pgn.trim()||!g.load_pgn(pgn,{sloppy:true})||!g.history().length)return say('الـ PGN مو مقروء.');
+ if(/\[SetUp "1"\]/.test(pgn))return say('المباريات اللي بتبلّش من وضعية خاصة مو مدعومة.');
+ moves=g.history({verbose:true});
+ const r=new Chess();fens=[r.fen()];moves.forEach(m=>{r.move(m.san);fens.push(r.fen())});
+ busy=true;const id=++run;evals=[];res=[];
+ $('home').hidden=true;$('view').hidden=true;
+ try{
+  start();
+  for(let i=0;i<fens.length;i++){
+   say(`Stockfish عم يحلل ${i+1} من ${fens.length}… خلي الشاشة مفتوحة.`);
+   evals.push(await analyze(fens[i]));
+  }
+ }catch(e){
+  if(engine)engine.terminate();engine=null;busy=false;$('home').hidden=false;
+  return say('المحرك ما اشتغل. تأكد من الإنترنت وافتح الملف بمتصفح Chrome.');
+ }
+ busy=false;if(id!==run)return;
+ res=moves.map((m,i)=>{
+  const s=m.color==='w'?1:-1,drop=Math.max(0,win(evals[i].cp*s)-win(evals[i+1].cp*s));
+  const best=uci(m)===evals[i].best;
+  const tag=best?'Best Move':drop<2?'Excellent':drop<5?'Good':drop<10?'Inaccuracy':drop<20?'Mistake':'Blunder';
+  const val={p:1,n:3,b:3,r:5,q:9,k:0},reply=evals[i+1].best;
+  const sac=reply&&reply.slice(2,4)===m.to&&val[m.piece]-(val[m.captured]||0)>=2;
+  return{drop:best?0:drop,tag:sac&&(best||drop<2)&&win(evals[i+1].cp*s)>=45&&win(evals[i].cp*s)<95?'Brilliant':tag};
+ });
+ $('sum').innerHTML=['w','b'].map(c=>{
+  const x=res.filter((_,i)=>moves[i].color===c),n=t=>x.filter(y=>y.tag===t).length;
+  const acc=x.length?x.reduce((a,y)=>a+Math.max(0,Math.min(100,103.17*Math.exp(-0.04354*y.drop)-3.17)),0)/x.length:0;
+  const names=['الافتتاح (Opening)','وسط المباراة (Middlegame)','النهاية (Endgame)'];
+  const tips=['طلّع الأحصنة والفيلة، سيطر عالوسط، بيّت بكير، ولا تحرّك نفس القطعة مرتين بلا سبب.',
+   'قبل كل نقلة افحص الكش والأكل والتهديدات، حسّن أسوأ قطعة عندك، ولا تترك قطعة بلا حماية.',
+   'فعّل الملك، ادفع البيادق الحرة، وحط الرخ ورا البيدق الحر.'];
+  const tip=names.map((nm,p)=>{
+   const y=res.filter((_,i)=>moves[i].color===c&&(i<20?0:i<60?1:2)===p);
+   if(!y.length)return'';
+   const k=y.filter(z=>z.drop>=10).length;
+   return `<br><b>${nm}</b>: ${k?'أخطاء كبيرة: '+k:'بلا أخطاء كبيرة'}. ${tips[p]}`;
+  }).join('');
+  return `<p><b>${c==='w'?'الأبيض':'الأسود'}</b>: <span class="en">Accuracy ${acc.toFixed(0)}%</span><br><span class="en">${n('Brilliant')} Brilliant, ${n('Best Move')} Best, ${n('Inaccuracy')} Inaccuracy, ${n('Mistake')} Mistake, ${n('Blunder')} Blunder</span><br>${tip}</p>`;
+ }).join('');
+ $('graph').innerHTML='<polygon fill="#eee" points="0,30 '+evals.map((e,i)=>`${i*100/(evals.length-1)},${30-win(e.cp)*.3}`).join(' ')+' 100,30"/>';
+ say('خلصت المراجعة.');$('view').hidden=false;at=0;retry=false;draw();
+}
+
+const MEAN={'Brilliant':'تضحية ذكية وصحيحة.','Best Move':'أحسن نقلة حسب المحرك.','Excellent':'ممتازة، قريبة كتير من الأحسن.','Good':'منيحة، بس كان في أحسن.','Inaccuracy':'مو دقيقة، خسرت شوي من أفضليتك.','Mistake':'غلطة، خسرت قسم واضح من فرصك.','Blunder':'غلطة كبيرة ممكن تقلب المباراة.'};
+const AR={p:'البيدق',n:'الحصان',b:'الفيل',r:'الرخ',q:'الوزير',k:'الملك'};
+function why(i){
+ const x=res[i];let t=MEAN[x.tag];
+ if(x.drop<5)return t;
+ const reply=evals[i+1].best,best=evals[i].best,w=[];
+ if(reply){const g=new Chess(fens[i+1]),m=g.move({from:reply.slice(0,2),to:reply.slice(2,4),promotion:reply[4]||'q'});
+  if(m){if(g.in_checkmate())w.push('خصمك صار عنده كش مات بنقلة.');
+   else if(m.captured)w.push('خصمك فيه ياكل '+AR[m.captured]+' على <span class="en">'+m.to+'</span>.');
+   else if(g.in_check())w.push('خصمك فيه يعطيك كش ويستفيد.');}}
+ if(best){const g=new Chess(fens[i]),m=g.move({from:best.slice(0,2),to:best.slice(2,4),promotion:best[4]||'q'});
+  if(m){if(g.in_checkmate())w.push('وفوّتت كش مات!');else if(m.captured)w.push('وكان فيك تاكل '+AR[m.captured]+'.');}}
+ return t+' '+w.join(' ');
+}
+function draw(){
+ const i=retry?at-1:at,g=new Chess(fens[i]),b=$('board');b.textContent='';
+ const last=!retry&&at?moves[at-1]:null,best=!retry&&at&&res[at-1].drop>=5?evals[at-1].best:'';
+ const glyph={k:'♚',q:'♛',r:'♜',b:'♝',n:'♞',p:'♟'};
+ for(let r=8;r>0;r--)for(let f=0;f<8;f++){
+  const sq='abcdefgh'[f]+r,p=g.get(sq),c=document.createElement('div');
+  if((r+f)%2)c.className='d';
+  if(last&&(sq===last.from||sq===last.to))c.className='p';
+  if(best&&(sq===best.slice(0,2)||sq===best.slice(2,4)))c.className='b';
+  if(sq===sel)c.className='p';
+  if(p){const s=document.createElement('span');s.className=p.color==='w'?'w':'k';s.textContent=glyph[p.type]+'\uFE0E';c.append(s)}
+  if(retry)c.onclick=()=>pick(sq);
+  b.append(c);
+ }
+ const e=evals[at].cp,ev=Math.abs(e)>=9000?(e>0?'Mate للأبيض':'Mate للأسود'):(e/100).toFixed(1);
+ let t='أول المباراة. اكبس "التالي".';
+ if(retry)t='لاقي النقلة الأحسن: اكبس القطعة وبعدين المربع.';
+ else if(at){
+  const x=res[at-1],n=Math.ceil(at/2);
+  t=`${n}. <span class="en">${moves[at-1].san}: ${x.tag}</span><br>التقييم: <span class="en">${ev}</span>`;
+  if(best){t+=`<br>الأحسن (بالأخضر): <span class="en">${san(at-1,best)}</span>`;
+   const reply=evals[at].best;if(x.drop>=10&&reply)t+=`<br>المشكلة إنو خصمك صار فيه يلعب <span class="en">${san(at,reply)}</span>`}
+ }
+ if(!retry&&at)t+='<br>'+why(at-1);
+ $('info').innerHTML=t;$('retry').hidden=!(retry||best);
+ $('retry').textContent=retry?'ورجيني الحل':'Retry: جرّب تلاقي النقلة الأحسن';
+}
+function pick(sq){
+ if(!sel){sel=sq;return draw()}
+ const u=sel+sq;sel=null;
+ if(evals[at-1].best.startsWith(u)){retry=false;draw();$('info').innerHTML+='<br><b>صح! أحسنت.</b>'}
+ else{draw();$('info').innerHTML='مو هي، جرّب كمان مرة.'}
+}
+const go=n=>{at=Math.max(0,Math.min(moves.length,n));retry=false;sel=null;draw()};
+$('graph').onclick=e=>{const q=$('graph').getBoundingClientRect();go(Math.round((e.clientX-q.left)/q.width*moves.length))};
+$('prev').onclick=()=>go(at-1);$('next').onclick=()=>go(at+1);
+$('key').onclick=()=>{let i=res.findIndex((x,i)=>i>=at&&x.drop>=10);if(i<0)i=res.findIndex(x=>x.drop>=10);i<0?say('ما في أخطاء كبيرة.'):go(i+1)};
+$('retry').onclick=()=>{retry=!retry;sel=null;draw()};
+$('back').onclick=()=>{run++;$('view').hidden=true;$('home').hidden=false;say('')};
+</script>
+</body>
+</html>
