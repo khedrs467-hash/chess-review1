@@ -29,6 +29,7 @@ table{width:100%;border-collapse:collapse;text-align:center}td{padding:4px}.ic{d
 <div id="explain" hidden><div id="bar"><div></div></div><div class="coach"><img class="fx" alt="الثعلب المدرّب"><div class="bub"><div id="say"></div><div class="row" id="acts"><button id="bestb">👑 أفضل نقلة</button><button id="why">💡 اشرح أكثر</button></div></div></div>
 <div id="wrap"><div id="board"></div><svg id="arrow" viewBox="0 0 8 8"></svg></div><div id="strip"></div>
 <div class="row" dir="ltr"><button id="first">⏮</button><button id="prev">◀</button><button id="play" class="gold">▶ تشغيل</button><button id="next">▶</button><button id="last">⏭</button></div></div></main>
+<div id="dl" class="card" style="position:sticky;bottom:80px;z-index:5;text-align:center" hidden></div>
 <nav id="nav" hidden></nav>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
 <script>
@@ -111,7 +112,7 @@ function openGame(info){
  if(done[key]){G=done[key];return report()}
  const id=++run;$('report').hidden=$('explain').hidden=true;$('loading').hidden=false;const ev=[];
  const step=i=>{const p=Math.round(i/fens.length*100);$('pct').textContent=`جارٍ مراجعة مباراتك… ${p}%`;$('prog').style.width=p+'%'};step(0);
- queue=queue.then(async()=>{try{for(let i=0;i<fens.length;i++){if(id!==run)return;ev.push(await ask(fens[i]).catch(()=>{engine&&engine.terminate();engine=null;return ask(fens[i])}));if(id===run)step(i+1)}if(id!==run)return;
+ queue=queue.then(async()=>{try{await getEngine();if(id===run)step(0);for(let i=0;i<fens.length;i++){if(id!==run)return;ev.push(await ask(fens[i]).catch(()=>{engine&&engine.terminate();engine=null;return ask(fens[i])}));if(id===run)step(i+1)}if(id!==run)return;
    G={info,moves,fens,ev,j:[]};moves.forEach((m,i)=>G.j.push(judge(i)));done[key]=G;report()}
   catch(e){engine&&engine.terminate();engine=null;$('pct').textContent='لم يعمل المحرك: '+e.message+'. تأكد من الإنترنت، ثم اضغط إلغاء وافتح المباراة مجدداً.'}});
 }
@@ -212,5 +213,18 @@ function pasted(){
  openGame({x:{pgn,url:'pgn:'+pgn},white,me:white?W:K,op:white?K:W,opening:h.Opening||'',opAva:'',row,pgn:true});
 }
 $('pgnGo').onclick=pasted;
+let ready=null;
+function getEngine(){
+ return ready||(ready=(async()=>{
+  if('serviceWorker' in navigator){try{await navigator.serviceWorker.register('sw.js');await navigator.serviceWorker.ready;
+   if(!navigator.serviceWorker.controller)await new Promise(ok=>{navigator.serviceWorker.addEventListener('controllerchange',ok,{once:true});setTimeout(ok,3000)})}catch(e){}}
+  await fetch('sf.js');const res=await fetch('sf.wasm');if(!res.ok)throw new Error('HTTP '+res.status);
+  const reader=res.body.getReader();let got=0;
+  for(;;){const {done:end,value}=await reader.read();if(end)break;got+=value.length;
+   const t=`جارٍ تنزيل المحرك (أول مرة فقط): ${Math.min(99,Math.round(got/7280741*100))}%`;$('dl').hidden=false;$('dl').textContent=t;if(!$('loading').hidden)$('pct').textContent=t}
+  $('dl').textContent='المحرك جاهز ✅';setTimeout(()=>$('dl').hidden=true,1500);
+ })().catch(e=>{ready=null;$('dl').hidden=false;$('dl').textContent='تعذّر تنزيل المحرك: '+e.message;throw e}));
+}
+getEngine().catch(()=>{});
 if(user)enter();
 </script></body></html>
